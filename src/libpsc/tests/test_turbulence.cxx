@@ -424,6 +424,33 @@ TEST(TurbulenceIOTest, ReadOnOtherDecomposition)
 
 #endif
 
+// get_mean_b2 of a uniform H is |H|^2, also for grids without ghosts along
+// invariant dims
+double mean_b2_of_uniform_h(Int3 gdims, Int3 ibn)
+{
+  auto domain = Grid_t::Domain{gdims, Double3(gdims) * 0.1};
+  auto norm =
+    Grid_t::Normalization{Grid_t::NormalizationParams::dimensionless()};
+  Grid_t grid{domain, {}, {}, norm, 0.05, -1, ibn};
+  MfieldsState mflds{grid};
+  // anything get_mean_b2 reads beyond H's own storage shows up
+  mflds.storage().view() = 7.;
+  mflds.storage().view(_all, _all, _all, HX) = 1.;
+  mflds.storage().view(_all, _all, _all, HY) = 2.;
+  mflds.storage().view(_all, _all, _all, HZ) = 3.;
+  return get_mean_b2(mflds);
+}
+
+TEST(MeanB2Test, UniformDimY)
+{
+  EXPECT_NEAR(mean_b2_of_uniform_h({1, 16, 1}, {0, 2, 0}), 14., 1e-12);
+}
+
+TEST(MeanB2Test, UniformDimYZ)
+{
+  EXPECT_NEAR(mean_b2_of_uniform_h({1, 16, 8}, {0, 2, 2}), 14., 1e-12);
+}
+
 int main(int argc, char** argv)
 {
   MPI_Init(&argc, &argv);
