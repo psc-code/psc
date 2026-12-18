@@ -10,6 +10,7 @@
 #include "grid/domain.hxx"
 #include <mrc_ddc.h>
 
+#include <memory>
 #include <vector>
 #include <string>
 #include <cmath>
@@ -35,8 +36,13 @@ struct Grid_
   {
     Patch() {}
 
-    Patch(const Int3& _off, const Real3& _xb, const Real3& _xe, const Real3& dx)
-      : off(_off), xb(_xb), xe(_xe), dx_(dx)
+    Patch(const Int3& _off, const Real3& _xb, const Real3& _xe, const Real3& dx,
+          const Real3& _size)
+      : off(_off),
+        xb(_xb),
+        xe(_xe),
+        dx_(dx),
+        size(_size) // pass size separately to avoid roundoff error
     {}
 
     real_t x_nc(int i) const { return xb[0] + i * dx_[0]; }
@@ -55,6 +61,7 @@ struct Grid_
     Int3 off;
     Real3 xb;
     Real3 xe;
+    Real3 size;
 
   private:
     Real3 dx_;
@@ -82,9 +89,9 @@ struct Grid_
 #endif
 
     for (auto off : mrc_domain_.offs()) {
-      patches.push_back(Patch(
-        off, Vec3<double>(off) * domain.dx + domain.corner,
-        Vec3<double>(off + ldims) * domain.dx + domain.corner, domain.dx));
+      patches.push_back(Patch(off, Double3(off) * domain.dx + domain.corner,
+                              Double3(off + ldims) * domain.dx + domain.corner,
+                              domain.dx, Double3(ldims) * domain.dx));
     }
 
     for (int d = 0; d < 3; d++) {
@@ -151,7 +158,12 @@ struct Grid_
   Int3 ibn; // FIXME
   int timestep_ = 0;
   MrcDomain mrc_domain_;
-  mutable mrc_ddc* ddc_ = {};
+  struct DdcDeleter
+  {
+    void operator()(mrc_ddc* ddc) const { mrc_ddc_destroy(ddc); }
+  };
+  // declared after mrc_domain_, so it's destroyed first, as it refers to it
+  mutable std::unique_ptr<mrc_ddc, DdcDeleter> ddc_;
   mutable int balance_generation_cnt_;
 
   const MrcDomain& mrc_domain() const { return mrc_domain_; }
@@ -162,7 +174,7 @@ struct Grid_
       reset_ddc();
     }
     assert(ddc_);
-    return ddc_;
+    return ddc_.get();
   }
 
   MPI_Comm comm() const { return MPI_COMM_WORLD; }
@@ -183,14 +195,12 @@ struct Grid_
 
   void reset_ddc() const
   {
-    if (ddc_) {
-      mrc_ddc_destroy(ddc_);
-    }
+    ddc_.reset();
     if (ibn[0] > 0 || ibn[1] > 0 || ibn[2] > 0) {
-      ddc_ = create_ddc();
-      mrc_ddc_set_param_int3(ddc_, "ibn", ibn);
-      mrc_ddc_set_param_int(ddc_, "max_n_fields", 24);
-      mrc_ddc_setup(ddc_);
+      ddc_.reset(create_ddc());
+      mrc_ddc_set_param_int3(ddc_.get(), "ibn", ibn);
+      mrc_ddc_set_param_int(ddc_.get(), "max_n_fields", 24);
+      mrc_ddc_setup(ddc_.get());
     }
     balance_generation_cnt_ = psc_balance_generation_cnt;
   }
