@@ -19,6 +19,13 @@ public:
   using dim_t = D;
 
   template <typename F>
+  auto operator()(const F& flds, dim_y tag)
+  {
+    return gt::eval(flds.view(_all, _s(1, _), _all, 1) -
+                    flds.view(_all, _s(0, -1), _all, 1));
+  }
+
+  template <typename F>
   auto operator()(const F& flds, dim_yz tag)
   {
     return gt::eval((flds.view(_all, _s(1, _), _s(1, _), 1) -
@@ -62,6 +69,9 @@ struct CurrentDepositionTest : ::testing::Test
     if (dim_t::InvarX::value) {
       gdims[0] = 1;
     }
+    if (dim_t::InvarZ::value) {
+      gdims[2] = 1;
+    }
     Double3 length;
     for (int d = 0; d < 3; d++) {
       length[d] = double(gdims[d]);
@@ -79,8 +89,13 @@ struct CurrentDepositionTest : ::testing::Test
 
   const Grid_t& grid() const { return *grid_; }
 
-  auto calc_current(Real3 xm, Real3 xp, Real3 vxi)
+  // lg is the cell the particle starts in, as the pusher passes it; by default
+  // the one containing xm
+  auto calc_current(Real3 xm, Real3 xp, Real3 vxi, Int3 lg = Int3{-1, -1, -1})
   {
+    if (lg == Int3{-1, -1, -1}) {
+      lg = xm.fint();
+    }
     using fields_view_t = typename T::fields_view_t;
     using fields_t = typename T::fields_t;
 
@@ -94,8 +109,7 @@ struct CurrentDepositionTest : ::testing::Test
     fields_t J{flds_view};
 
     real_t qni_wni = 1.;
-    Int3 lf = {}, lg = {}; // FIXME, those aren't actually used at all in
-                           // Current1VbSplit, at least
+    Int3 lf = xp.fint();
     curr.calc_j(J, xm, xp, lf, lg, qni_wni, vxi);
     return flds;
   }
@@ -111,7 +125,9 @@ struct CurrentDepositionTest : ::testing::Test
     psc::deposit::norm::nc<dim_t>(rho_m, ib, xm, 1.);
     psc::deposit::norm::nc<dim_t>(rho_p, ib, xp, 1.);
     gt::gtensor<real_t, 3> d_rho;
-    if (std::is_same<dim_t, dim_yz>::value) {
+    if (std::is_same<dim_t, dim_y>::value) {
+      d_rho = (rho_p - rho_m).view(_all, _s(1, _), _all);
+    } else if (std::is_same<dim_t, dim_yz>::value) {
       d_rho = (rho_p - rho_m).view(_all, _s(1, _), _s(1, _));
     } else {
       d_rho = (rho_p - rho_m).view(_s(1, _), _s(1, _), _s(1, _));
@@ -143,9 +159,29 @@ struct CurrentDepositionTest : ::testing::Test
       << flds.view(0, _all, _all, JZI);
   }
 
-  void test_current(Real3 xm, Real3 xp, Real3 vxi)
+  // 1d (dim_y) refs, indexed by y
+  template <typename F>
+  void test_current_1d(Real3 xm, Real3 xp, Real3 vxi, const F& jxi_ref,
+                       const F& jyi_ref, const F& jzi_ref)
   {
+    if (!std::is_same<dim_t, dim_y>::value) {
+      return;
+    }
     auto flds = calc_current(xm, xp, vxi);
+    check_continuity(xm, xp, flds);
+
+    const real_t eps = 2. * std::numeric_limits<real_t>::epsilon();
+    EXPECT_LT(gt::norm_linf(flds.view(0, _all, 0, JXI) - jxi_ref), eps)
+      << flds.view(0, _all, 0, JXI);
+    EXPECT_LT(gt::norm_linf(flds.view(0, _all, 0, JYI) - jyi_ref), eps)
+      << flds.view(0, _all, 0, JYI);
+    EXPECT_LT(gt::norm_linf(flds.view(0, _all, 0, JZI) - jzi_ref), eps)
+      << flds.view(0, _all, 0, JZI);
+  }
+
+  void test_current(Real3 xm, Real3 xp, Real3 vxi, Int3 lg = Int3{-1, -1, -1})
+  {
+    auto flds = calc_current(xm, xp, vxi, lg);
     check_continuity(xm, xp, flds);
   }
 
@@ -169,6 +205,7 @@ public:
 using CurrentDepositionTestTypes =
   ::testing::Types< // CurrentDepositionTestConfig<float, dim_yz,
                     // Current1vbSplit>,
+    CurrentDepositionTestConfig<double, dim_y, Current1vbSplit>,
     CurrentDepositionTestConfig<double, dim_yz, Current1vbSplit>,
     CurrentDepositionTestConfig<double, dim_yz, CurrentZigzag>,
     CurrentDepositionTestConfig<double, dim_xyz, CurrentZigzag>,
@@ -453,6 +490,100 @@ TYPED_TEST(CurrentDepositionTest, CurrentXYZCrossXYZ)
   Real3 xm = {1.9, 1.8, 1.7}, xp = {2.2, 2.4, 2.6};
   Real3 vxi = {.3, .6, .9};
   this->test_current(xm, xp, vxi);
+}
+
+TYPED_TEST(CurrentDepositionTest, CurrentY1d)
+{
+  using self_type = CurrentDepositionTest<TypeParam>;
+  using real_t = typename self_type::real_t;
+  using Real3 = typename self_type::Real3;
+
+  Real3 xm = {.5, 1., .5}, xp = {.5, 1.2, .5};
+  Real3 vxi = {.1, .2, .3};
+  gt::gtensor<real_t, 1> jxi_ref = {0., .09, .01, 0.};
+  gt::gtensor<real_t, 1> jyi_ref = {0., .2, 0., 0.};
+  gt::gtensor<real_t, 1> jzi_ref = {0., .27, .03, 0.};
+  this->test_current_1d(xm, xp, vxi, jxi_ref, jyi_ref, jzi_ref);
+}
+
+TYPED_TEST(CurrentDepositionTest, CurrentY1dCross)
+{
+  using self_type = CurrentDepositionTest<TypeParam>;
+  using real_t = typename self_type::real_t;
+  using Real3 = typename self_type::Real3;
+
+  Real3 xm = {.5, 1.8, .5}, xp = {.5, 2.3, .5};
+  Real3 vxi = {.1, .5, .3};
+  gt::gtensor<real_t, 1> jxi_ref = {0., .004, .087, .009};
+  gt::gtensor<real_t, 1> jyi_ref = {0., .2, .3, 0.};
+  gt::gtensor<real_t, 1> jzi_ref = {0., .012, .261, .027};
+  this->test_current_1d(xm, xp, vxi, jxi_ref, jyi_ref, jzi_ref);
+}
+
+TYPED_TEST(CurrentDepositionTest, CurrentY1dCrossBack)
+{
+  using self_type = CurrentDepositionTest<TypeParam>;
+  using real_t = typename self_type::real_t;
+  using Real3 = typename self_type::Real3;
+
+  Real3 xm = {.5, 2.3, .5}, xp = {.5, 1.8, .5};
+  Real3 vxi = {.1, -.5, .3};
+  gt::gtensor<real_t, 1> jxi_ref = {0., .004, .087, .009};
+  gt::gtensor<real_t, 1> jyi_ref = {0., -.2, -.3, 0.};
+  gt::gtensor<real_t, 1> jzi_ref = {0., .012, .261, .027};
+  this->test_current_1d(xm, xp, vxi, jxi_ref, jyi_ref, jzi_ref);
+}
+
+// the upper boundary injector starts particles on the outer face of the upper
+// ghost cell, i.e., on the upper face of the cell they start in
+template <typename C>
+struct is_current_1vb_split : std::false_type
+{};
+
+template <typename O, typename D, typename F>
+struct is_current_1vb_split<Current1vbSplit<O, D, F>> : std::true_type
+{};
+
+TYPED_TEST(CurrentDepositionTest, CurrentFromUpperFaceY)
+{
+  using self_type = CurrentDepositionTest<TypeParam>;
+  using Real3 = typename self_type::Real3;
+  if (!is_current_1vb_split<typename self_type::Current>::value) {
+    return;
+  }
+
+  Real3 xm = {1.5, 3., 1.5}, xp = {1.5, 1.6, 1.5};
+  Real3 vxi = {0., -1.4, 0.};
+  this->test_current(xm, xp, vxi, {1, 2, 1});
+}
+
+// records the highest y index a deposit adds to, even if it adds 0
+struct MaxYRecordingCurr
+{
+  using real_t = double;
+  using value_type = double;
+  void add(int m, int i, int j, int k, double val) const
+  {
+    *max_j = std::max(*max_j, j);
+  }
+  int* max_j;
+};
+
+TEST(Current1vbSplitTest, EndOnUpperFaceY)
+{
+  // OpenBoundaryOutflow moves a particle in the upper ghost cell (here [2, 3))
+  // to its outer face, y = 3. The deposit is in cell 2, so it reaches node 3,
+  // but no further.
+  auto domain = Grid_t::Domain{{1, 2, 1}, {1., 2., 1.}};
+  auto norm =
+    Grid_t::Normalization{Grid_t::NormalizationParams::dimensionless()};
+  Grid_t grid{domain, {}, {}, norm, .1, -1, {0, 2, 0}};
+  Current1vbSplit<opt_order_1st, dim_y, MaxYRecordingCurr> current{grid};
+
+  int max_j = std::numeric_limits<int>::min();
+  Vec3<double> xm = {.5, 2.4, .5}, xp = {.5, 3., .5}, vxi = {0., 1., 0.};
+  current.calc_j(MaxYRecordingCurr{&max_j}, xm, xp, {}, {}, 1., vxi);
+  EXPECT_EQ(max_j, 3);
 }
 
 int main(int argc, char** argv)

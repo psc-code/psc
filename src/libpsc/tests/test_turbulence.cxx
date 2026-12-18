@@ -69,6 +69,21 @@ double max_abs_h(MfieldsState& mflds)
   return max;
 }
 
+// max |H_a - H_b| over the domain's cells; the grids may be decomposed
+// differently
+double max_diff_h(MfieldsState& a, MfieldsState& b)
+{
+  auto h_a = gather_h(a);
+  auto h_b = gather_h(b);
+  double max_diff = 0.0;
+  for (int m = 0; m < 3; m++) {
+    for (int i = 0; i < h_a[m].size(); i++) {
+      max_diff = std::max(max_diff, std::abs(h_a[m][i] - h_b[m][i]));
+    }
+  }
+  return max_diff;
+}
+
 template <typename T>
 struct TurbulenceTest : ::testing::Test
 {
@@ -190,16 +205,7 @@ TYPED_TEST(TurbulenceTest, IndependentOfDecomposition)
   this->generate(mflds_4);
   ASSERT_EQ(mflds_4.n_patches(), 4);
 
-  auto h_1 = gather_h(mflds_1);
-  auto h_4 = gather_h(mflds_4);
-  double max_diff = 0.0;
-  for (int m = 0; m < 3; m++) {
-    for (int i = 0; i < h_1[m].size(); i++) {
-      max_diff = std::max(max_diff, std::abs(h_1[m][i] - h_4[m][i]));
-    }
-  }
-
-  EXPECT_LT(max_diff, 1e-12 * max_abs_h(mflds_1));
+  EXPECT_LT(max_diff_h(mflds_1, mflds_4), 1e-12 * max_abs_h(mflds_1));
 }
 
 TYPED_TEST(TurbulenceTest, DeterminedBySeed)
@@ -423,6 +429,33 @@ TEST(TurbulenceIOTest, ReadOnOtherDecomposition)
 }
 
 #endif
+
+// get_mean_b2 of a uniform H is |H|^2, also for grids without ghosts along
+// invariant dims
+double mean_b2_of_uniform_h(Int3 gdims, Int3 ibn)
+{
+  auto domain = Grid_t::Domain{gdims, Double3(gdims) * 0.1};
+  auto norm =
+    Grid_t::Normalization{Grid_t::NormalizationParams::dimensionless()};
+  Grid_t grid{domain, {}, {}, norm, 0.05, -1, ibn};
+  MfieldsState mflds{grid};
+  // anything get_mean_b2 reads beyond H's own storage shows up
+  mflds.storage().view() = 7.;
+  mflds.storage().view(_all, _all, _all, HX) = 1.;
+  mflds.storage().view(_all, _all, _all, HY) = 2.;
+  mflds.storage().view(_all, _all, _all, HZ) = 3.;
+  return get_mean_b2(mflds);
+}
+
+TEST(MeanB2Test, UniformDimY)
+{
+  EXPECT_NEAR(mean_b2_of_uniform_h({1, 16, 1}, {0, 2, 0}), 14., 1e-12);
+}
+
+TEST(MeanB2Test, UniformDimYZ)
+{
+  EXPECT_NEAR(mean_b2_of_uniform_h({1, 16, 8}, {0, 2, 2}), 14., 1e-12);
+}
 
 int main(int argc, char** argv)
 {
