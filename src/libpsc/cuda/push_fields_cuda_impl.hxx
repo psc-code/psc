@@ -1,4 +1,5 @@
 
+#pragma once
 #include "push_fields.hxx"
 #include "dim.hxx"
 #include "psc_fields_cuda.h"
